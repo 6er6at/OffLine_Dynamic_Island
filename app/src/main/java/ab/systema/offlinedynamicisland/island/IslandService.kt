@@ -5,6 +5,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import ab.systema.offlinedynamicisland.devices.BluetoothAudioMonitor
+import android.media.AudioManager
+import android.media.AudioDeviceInfo
+import android.media.AudioDeviceCallback
+import ab.systema.offlinedynamicisland.devices.AudioAccessoryState
+import ab.systema.offlinedynamicisland.devices.DeviceBatteryProbe
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 import android.content.Intent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -43,6 +52,33 @@ import kotlin.math.roundToInt
 class IslandService : Service() {
 
     private lateinit var windowManager: WindowManager
+
+    private var audioManager: AudioManager? = null
+
+    private var bluetoothMonitor:
+        BluetoothAudioMonitor? = null
+
+    private val audioCallback =
+        object : AudioDeviceCallback() {
+
+            override fun onAudioDevicesAdded(
+                addedDevices: Array<out AudioDeviceInfo>
+            ) {
+
+                AudioAccessoryState.refresh(
+                    this@IslandService
+                )
+            }
+
+            override fun onAudioDevicesRemoved(
+                removedDevices: Array<out AudioDeviceInfo>
+            ) {
+
+                AudioAccessoryState.refresh(
+                    this@IslandService
+                )
+            }
+        }
 
     private lateinit var displayManager: DisplayManager
 
@@ -153,6 +189,8 @@ class IslandService : Service() {
                 plugged = plugged
             )
 
+            islandView?.updatePhoneBattery(percent)
+
             if (islandState is IslandState.BatteryDetails) {
 
                 islandState = batteryDetails
@@ -215,6 +253,80 @@ class IslandService : Service() {
         )
 
         IslandGeometryState.initialize(applicationContext)
+
+        audioManager = getSystemService(
+            AudioManager::class.java
+        )
+
+        audioManager?.registerAudioDeviceCallback(
+            audioCallback,
+            Handler(Looper.getMainLooper())
+        )
+
+        AudioAccessoryState.refresh(this)
+
+        bluetoothMonitor =
+            BluetoothAudioMonitor(this).also {
+                it.start()
+            }
+
+        serviceScope.launch {
+
+            AudioAccessoryState.permission.collect {
+
+                bluetoothMonitor?.refresh()
+            }
+        }
+
+        serviceScope.launch {
+
+            AudioAccessoryState.devices.collect { devices ->
+
+                Log.d(
+                    "DynamicDevices",
+                    "Overlay received=" + devices.size +
+                        ", view=" + (islandView != null)
+                )
+
+                islandView?.updateAccessories(devices)
+            }
+        }
+
+        serviceScope.launch {
+
+            AudioAccessoryState.devices
+                .map { devices ->
+
+                    devices.map { it.address }
+                        .filter { it.isNotBlank() }
+                        .sorted()
+                }
+                .distinctUntilChanged()
+                .collectLatest { addresses ->
+
+                    val paired =
+                        DeviceBatteryProbe.pairedDevices(
+                            this@IslandService
+                        )
+
+                    for (address in addresses) {
+
+                        val device = paired.firstOrNull {
+
+                            it.address.equals(
+                                address,
+                                ignoreCase = true
+                            )
+
+                        } ?: continue
+
+                        AudioAccessoryState.read(
+                            this@IslandService,
+                            device
+                        )
+                    }
+                }
+        }
 
         serviceScope.launch {
 
@@ -582,6 +694,14 @@ class IslandService : Service() {
             }
         }
 
+        view.updatePhoneBattery(
+            batteryDetails.batteryLevel
+        )
+
+        view.updateAccessories(
+            AudioAccessoryState.devices.value
+        )
+
         view.setPhysicalRotation(screenRotation)
 
         windowManager.addView(view, windowParams)
@@ -911,7 +1031,13 @@ class IslandService : Service() {
                     (screen.maxX * 2).coerceAtLeast(1)
                 ),
 
-            height = maxOf(base.height, 116)
+            height = maxOf(
+                base.height,
+                if (
+                    AudioAccessoryState.devices.value
+                        .isNotEmpty()
+                ) 148 else 116
+            )
                 .coerceAtMost(
                     screen.maxY.coerceAtLeast(1)
                 ),
@@ -1019,12 +1145,12 @@ class IslandService : Service() {
         ).coerceAtMost(screenWidth)
 
         val expandedHeight = (
-            base.height + 166
+            base.height + 198
         ).coerceAtMost(screenHeight)
 
         if (
             expandedWidth < 220 ||
-            expandedHeight - base.height < 142
+            expandedHeight - base.height < 174
         ) return
 
         val opensUp =
@@ -1289,7 +1415,16 @@ class IslandService : Service() {
         musicLossJob?.cancel()
         musicLossJob = null
 
+        audioManager?.unregisterAudioDeviceCallback(
+            audioCallback
+        )
+
+        audioManager = null
+
         serviceScope.cancel()
+
+        bluetoothMonitor?.stop()
+        bluetoothMonitor = null
 
         IslandEditState.setEditing(false)
 

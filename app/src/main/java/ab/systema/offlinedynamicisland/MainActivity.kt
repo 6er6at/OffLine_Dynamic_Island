@@ -2,6 +2,7 @@ package ab.systema.offlinedynamicisland
 
 import android.content.Intent
 import android.os.Bundle
+import ab.systema.offlinedynamicisland.devices.DeviceBatterySettingsCard
 import ab.systema.offlinedynamicisland.music.MusicSettingsCard
 import android.util.Log
 import android.widget.Toast
@@ -332,6 +333,10 @@ class MainActivity : ComponentActivity() {
                             Spacer(Modifier.height(16.dp))
 
                             MusicSettingsCard()
+
+                            Spacer(Modifier.height(16.dp))
+
+                            DeviceBatterySettingsCard()
 
                             Spacer(Modifier.height(16.dp))
 

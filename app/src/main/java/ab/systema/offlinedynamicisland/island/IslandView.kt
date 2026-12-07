@@ -16,6 +16,8 @@ import kotlin.math.sin
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.util.Log
+import ab.systema.offlinedynamicisland.devices.AudioAccessory
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
@@ -30,6 +32,36 @@ class IslandView(context: Context) : View(context) {
     private var state: IslandState = IslandState.Idle
 
     private val pet = IslandPet(this)
+
+    private var phoneBatteryLevel: Int? = null
+
+    private var accessories =
+        emptyList<AudioAccessory>()
+
+    fun updateAccessories(
+        devices: List<AudioAccessory>
+    ) {
+
+        if (accessories == devices) return
+
+        accessories = devices
+
+        Log.d(
+            "DynamicDevices",
+            "IslandView accessories=" + devices.size
+        )
+
+        invalidate()
+    }
+
+    fun updatePhoneBattery(level: Int?) {
+
+        if (phoneBatteryLevel == level) return
+
+        phoneBatteryLevel = level
+
+        invalidate()
+    }
 
     private val musicPaint = Paint(
         Paint.ANTI_ALIAS_FLAG or
@@ -489,7 +521,7 @@ class IslandView(context: Context) : View(context) {
 
         if (
             w < 210f * d ||
-            available < 125f * d
+            available < 157f * d
         ) return null
 
         val art = minOf(
@@ -501,7 +533,7 @@ class IslandView(context: Context) : View(context) {
             top = top,
             artworkSize = art,
             seekY = top + art + 17f * d,
-            controlsY = bottom - 24f * d,
+            controlsY = bottom - 56f * d,
             left = 18f * d,
             right = w - 18f * d,
             center = w / 2f,
@@ -714,6 +746,64 @@ class IslandView(context: Context) : View(context) {
             ),
             track.playing
         )
+        // Device battery footer.
+
+        val footerY =
+            layout.controlsY + 32f * d
+
+        musicPaint.color = Color.rgb(55, 55, 55)
+        musicPaint.alpha = opacity
+
+        musicPaint.strokeWidth = d
+
+        canvas.drawLine(
+            layout.left,
+            footerY,
+            layout.right,
+            footerY,
+            musicPaint
+        )
+
+        val phone = phoneBatteryLevel
+            ?.let { "$it%" } ?: "—"
+
+        val accessory = accessories.firstOrNull()
+
+        val columnWidth =
+            (layout.right - layout.left) / 2f
+
+        drawPlayerText(
+            canvas,
+            "Телефон $phone",
+            layout.left,
+            footerY + 16f * d,
+            columnWidth - 5f * d,
+            11f * d,
+            Color.LTGRAY
+        )
+
+        if (accessory != null) {
+
+            val level = accessory.battery
+                ?.let {
+                    if (accessory.approximate) {
+                        "≈$it%"
+                    } else {
+                        "$it%"
+                    }
+                } ?: "—"
+
+            drawPlayerText(
+                canvas,
+                "${accessory.name} $level",
+                layout.left + columnWidth,
+                footerY + 16f * d,
+                columnWidth,
+                11f * d,
+                Color.WHITE
+            )
+        }
+
     }
 
     private fun drawPlayerText(
@@ -1119,6 +1209,14 @@ class IslandView(context: Context) : View(context) {
 
         val padding = 18f * density
 
+        val accessory = accessories.firstOrNull()
+
+        val panelHeight = if (accessory != null) {
+            drawingHeight - 28f * density
+        } else {
+            drawingHeight.toFloat()
+        }
+
         val opacity =
             (contentOpacity * 255).roundToInt()
 
@@ -1143,7 +1241,7 @@ class IslandView(context: Context) : View(context) {
         canvas.drawText(
             "Аккумулятор",
             padding,
-            drawingHeight * 0.46f,
+            panelHeight * 0.46f,
             paint
         )
 
@@ -1154,7 +1252,7 @@ class IslandView(context: Context) : View(context) {
         canvas.drawText(
             percent,
             padding,
-            drawingHeight * 0.82f,
+            panelHeight * 0.82f,
             paint
         )
 
@@ -1181,8 +1279,29 @@ class IslandView(context: Context) : View(context) {
             canvas.drawText(
                 status,
                 drawingWidth - padding,
-                drawingHeight * 0.82f,
+                panelHeight * 0.82f,
                 paint
+            )
+        }
+        if (accessory != null) {
+
+            val level = accessory.battery
+                ?.let {
+                    if (accessory.approximate) {
+                        "≈$it%"
+                    } else {
+                        "$it%"
+                    }
+                } ?: "—"
+
+            drawPlayerText(
+                canvas,
+                "${accessory.name} $level",
+                padding,
+                drawingHeight - 12f * density,
+                drawingWidth - padding * 2,
+                12f * density,
+                Color.WHITE
             )
         }
     }
