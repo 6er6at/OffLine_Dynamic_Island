@@ -29,6 +29,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import ab.systema.offlinedynamicisland.MainActivity
+import ab.systema.offlinedynamicisland.music.MusicState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -89,6 +90,8 @@ class IslandService : Service() {
     private var renderedGeometry: IslandGeometry? = null
 
     private var collapseJob: Job? = null
+
+    private var musicLossJob: Job? = null
 
     private var batteryReceiverRegistered = false
 
@@ -165,7 +168,11 @@ class IslandService : Service() {
 
                 showCharging(percent)
 
-            } else if (!plugged && previous) {
+            } else if (
+                !plugged &&
+                previous &&
+                islandState is IslandState.Charging
+            ) {
 
                 collapseIsland()
             }
@@ -208,6 +215,106 @@ class IslandService : Service() {
         )
 
         IslandGeometryState.initialize(applicationContext)
+
+        serviceScope.launch {
+
+            MusicState.track.collect { track ->
+
+                musicLossJob?.cancel()
+                musicLossJob = null
+
+                if (!overlayStarted ||
+                    IslandEditState.editing.value
+                ) return@collect
+
+                val next = restingState()
+
+                when (val current = islandState) {
+
+                    IslandState.Idle -> {
+
+                        if (next is IslandState.Music) {
+
+                            resetPresentation(
+                                IslandGeometryState.geometry.value
+                            )
+                        }
+                    }
+
+                    is IslandState.Music -> {
+
+                        if (current.expanded) {
+
+                            if (track == null) {
+
+                                // Ignore transient session loss
+                                // during playback transitions.
+
+                                musicLossJob = serviceScope.launch {
+
+                                    delay(1000L)
+
+                                    val expanded =
+                                        (islandState as? IslandState.Music)
+                                            ?.expanded == true
+
+                                    if (
+                                        expanded &&
+                                        MusicState.track.value == null
+                                    ) {
+
+                                        Log.d(
+                                            "DynamicMusic",
+                                            "Media session ended"
+                                        )
+
+                                        collapseIsland()
+                                    }
+                                }
+
+                            } else if (
+                                track.packageName !=
+                                    current.track.packageName
+                            ) {
+
+                                resetPresentation(
+                                    IslandGeometryState.geometry.value
+                                )
+
+                            } else {
+
+                                // PLAYING and PAUSED update
+                                // the existing expanded player.
+
+                                val updated = current.copy(
+                                    track = track
+                                )
+
+                                islandState = updated
+
+                                islandView?.showState(updated)
+                            }
+
+                        } else if (
+                            next is IslandState.Music
+                        ) {
+
+                            islandState = next
+
+                            islandView?.showState(next)
+
+                        } else {
+
+                            resetPresentation(
+                                IslandGeometryState.geometry.value
+                            )
+                        }
+                    }
+
+                    else -> Unit
+                }
+            }
+        }
 
         serviceScope.launch {
             IslandGeometryState.geometry.collect { geometry ->
@@ -341,6 +448,7 @@ class IslandService : Service() {
         if (!overlayStarted) return
 
         val shouldShow =
+            islandState is IslandState.Music ||
             IslandEditState.editing.value ||
             IslandGeometryState.mode.value ==
                 IslandMode.ALWAYS_ON
@@ -372,20 +480,49 @@ class IslandService : Service() {
         }
 
         val view = IslandView(this).apply {
+
             this.background = background
+
+            onMusicScreenOff = {
+
+                val music = islandState as? IslandState.Music
+
+                if (music?.expanded == true) {
+
+                    Log.d(
+                        "DynamicMusic",
+                        "Screen off: collapse player"
+                    )
+
+                    resetPresentation(
+                        IslandGeometryState.geometry.value
+                    )
+                }
+            }
         }
 
         view.setOnClickListener {
 
             if (!IslandEditState.editing.value) {
 
-                if (islandState is IslandState.BatteryDetails) {
+                when (val current = islandState) {
 
-                    collapseIsland()
+                    is IslandState.Music -> {
 
-                } else {
+                        if (current.expanded) {
+                            collapseIsland()
+                        } else {
+                            showExpandedMusic(current)
+                        }
+                    }
 
-                    showBatteryDetails()
+                    is IslandState.BatteryDetails -> {
+                        collapseIsland()
+                    }
+
+                    else -> {
+                        showBatteryDetails()
+                    }
                 }
             }
         }
@@ -413,6 +550,8 @@ class IslandService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
 
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
 
             PixelFormat.TRANSLUCENT
@@ -465,9 +604,29 @@ class IslandService : Service() {
 
         view.setOnTouchListener { touchedView, event ->
 
+            if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+
+                val music = islandState as? IslandState.Music
+
+                if (music?.expanded == true) {
+
+                    Log.d(
+                        "DynamicMusic",
+                        "Outside touch: collapse player"
+                    )
+
+                    collapseIsland()
+
+                    return@setOnTouchListener true
+                }
+
+                return@setOnTouchListener false
+            }
+
             if (!IslandEditState.editing.value) {
 
-                false
+                (touchedView as? IslandView)
+                    ?.handleMusicTouch(event) ?: false
 
             } else {
 
@@ -644,7 +803,22 @@ class IslandService : Service() {
     ) {
         super.onConfigurationChanged(newConfig)
 
-        screenRotation = IslandRotation.current(this)
+        val rotation = IslandRotation.current(this)
+
+        if (
+            rotation == screenRotation &&
+            (islandState as? IslandState.Music)
+                ?.expanded == true
+        ) {
+
+            renderedGeometry?.let {
+                updateGeometry(it)
+            }
+
+            return
+        }
+
+        screenRotation = rotation
 
         snapSession.reset()
 
@@ -759,6 +933,11 @@ class IslandService : Service() {
 
     private fun showCharging(level: Int) {
 
+        if (
+            (islandState as? IslandState.Music)
+                ?.expanded == true
+        ) return
+
         if (IslandEditState.editing.value) return
 
         if (!IslandGeometryState.ready.value) return
@@ -811,19 +990,133 @@ class IslandService : Service() {
         }
     }
 
-    private fun collapseIsland() {
+    private fun showExpandedMusic(
+        current: IslandState.Music
+    ) {
 
-        if (islandState == IslandState.Idle) return
+        if (IslandEditState.editing.value) return
+
+        val view = ensureIsland() ?: return
 
         collapseJob?.cancel()
         collapseJob = null
 
-        islandState = IslandState.Idle
+        val base = clampGeometry(
+            IslandGeometryState.geometry.value
+        )
+
+        val screen = IslandPositioning.getBounds(
+            this,
+            base.copy(width = 0, height = 0)
+        )
+
+        val screenHeight = screen.maxY
+        val screenWidth = screen.maxX * 2
+
+        val expandedWidth = maxOf(
+            base.width,
+            320
+        ).coerceAtMost(screenWidth)
+
+        val expandedHeight = (
+            base.height + 166
+        ).coerceAtMost(screenHeight)
+
+        if (
+            expandedWidth < 220 ||
+            expandedHeight - base.height < 142
+        ) return
+
+        val opensUp =
+            base.offsetY + base.height / 2 >
+                screenHeight / 2
+
+        val targetY = if (opensUp) {
+
+            base.offsetY +
+                base.height -
+                expandedHeight
+
+        } else {
+
+            base.offsetY
+        }
+
+        val expanded = base.copy(
+            width = expandedWidth,
+            height = expandedHeight,
+            offsetY = targetY,
+            cornerRadius = 28
+        )
+
+        val updated = current.copy(
+            expanded = true,
+            opensUp = opensUp,
+            reservedHeight = base.height
+        )
+
+        islandState = updated
+
+        view.showState(updated)
+
+        animateGeometry(
+            target = expanded,
+            duration = 350L,
+            targetOpacity = 1f
+        )
+    }
+
+    private fun restingState(): IslandState {
+
+        if (IslandEditState.editing.value) {
+            return IslandState.Idle
+        }
+
+        val track = MusicState.track.value
+
+        val current = islandState as? IslandState.Music
+
+        val existingSession =
+            track != null &&
+                current?.track?.packageName ==
+                    track.packageName
+
+        return if (
+            track != null &&
+            (track.playing || existingSession)
+        ) {
+
+            IslandState.Music(track)
+
+        } else {
+
+            IslandState.Idle
+        }
+    }
+
+    private fun collapseIsland() {
+
+        if (
+            islandState == IslandState.Idle ||
+            (islandState as? IslandState.Music)
+                ?.expanded == false
+        ) return
+
+        collapseJob?.cancel()
+        collapseJob = null
+
+        islandState = restingState()
+
+        val music = islandState is IslandState.Music
+
+        if (music) {
+            islandView?.showState(islandState)
+        }
 
         animateGeometry(
             target = IslandGeometryState.geometry.value,
             duration = 300L,
-            targetOpacity = 0f
+            targetOpacity = if (music) 1f else 0f
         )
     }
 
@@ -900,17 +1193,27 @@ class IslandService : Service() {
         geometry: IslandGeometry
     ) {
 
+        musicLossJob?.cancel()
+        musicLossJob = null
+
         collapseJob?.cancel()
         collapseJob = null
 
         animator.cancel()
 
-        islandState = IslandState.Idle
-
-        islandView?.showState(IslandState.Idle)
-        islandView?.setContentOpacity(0f)
+        islandState = restingState()
 
         syncIdleOverlay()
+
+        islandView?.showState(islandState)
+
+        islandView?.setContentOpacity(
+            if (islandState is IslandState.Music) {
+                1f
+            } else {
+                0f
+            }
+        )
 
         updateGeometry(geometry)
     }
@@ -982,6 +1285,9 @@ class IslandService : Service() {
 
             batteryReceiverRegistered = false
         }
+
+        musicLossJob?.cancel()
+        musicLossJob = null
 
         serviceScope.cancel()
 

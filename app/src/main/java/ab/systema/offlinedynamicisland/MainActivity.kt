@@ -2,6 +2,7 @@ package ab.systema.offlinedynamicisland
 
 import android.content.Intent
 import android.os.Bundle
+import ab.systema.offlinedynamicisland.music.MusicSettingsCard
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -327,6 +328,10 @@ class MainActivity : ComponentActivity() {
                             Spacer(Modifier.height(24.dp))
 
                             HorizontalDivider()
+
+                            Spacer(Modifier.height(16.dp))
+
+                            MusicSettingsCard()
 
                             Spacer(Modifier.height(16.dp))
 
