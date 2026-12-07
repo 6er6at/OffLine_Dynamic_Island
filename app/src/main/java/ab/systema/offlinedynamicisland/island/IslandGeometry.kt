@@ -1,0 +1,127 @@
+package ab.systema.offlinedynamicisland.island
+
+import android.content.Context
+import android.util.Log
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.io.IOException
+
+private val Context.islandDataStore by preferencesDataStore(
+    name = "island_settings"
+)
+
+data class IslandGeometry(
+    val width: Int = 120,
+    val height: Int = 32,
+    val offsetX: Int = 0,
+    val offsetY: Int = 4,
+    val cornerRadius: Int = 16
+)
+
+object IslandGeometryState {
+
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate
+    )
+
+    private val _geometry = MutableStateFlow(IslandGeometry())
+
+    val geometry = _geometry.asStateFlow()
+
+    private val _ready = MutableStateFlow(false)
+
+    val ready = _ready.asStateFlow()
+
+    private val pendingWrites =
+        Channel<IslandGeometry>(Channel.CONFLATED)
+
+    private var initialized = false
+
+    private val WIDTH = intPreferencesKey("width")
+    private val HEIGHT = intPreferencesKey("height")
+    private val OFFSET_X = intPreferencesKey("offset_x")
+    private val OFFSET_Y = intPreferencesKey("offset_y")
+    private val CORNER_RADIUS = intPreferencesKey("corner_radius")
+
+    fun initialize(context: Context) {
+
+        if (initialized) return
+
+        initialized = true
+
+        val store = context.applicationContext.islandDataStore
+
+        scope.launch {
+
+            val preferences = try {
+                store.data.first()
+            } catch (e: IOException) {
+                Log.e("IslandGeometry", "Cannot load settings", e)
+                emptyPreferences()
+            }
+
+            _geometry.value = IslandGeometry(
+                width = preferences[WIDTH] ?: 120,
+                height = preferences[HEIGHT] ?: 32,
+                offsetX = preferences[OFFSET_X] ?: 0,
+                offsetY = preferences[OFFSET_Y] ?: 4,
+                cornerRadius = preferences[CORNER_RADIUS] ?: 16
+            )
+
+            _ready.value = true
+
+            for (settings in pendingWrites) {
+
+                try {
+                    store.edit { preferences ->
+
+                        preferences[WIDTH] = settings.width
+                        preferences[HEIGHT] = settings.height
+
+                        preferences[OFFSET_X] = settings.offsetX
+                        preferences[OFFSET_Y] = settings.offsetY
+
+                        preferences[CORNER_RADIUS] =
+                            settings.cornerRadius
+                    }
+
+                } catch (e: IOException) {
+                    Log.e(
+                        "IslandGeometry",
+                        "Cannot save settings",
+                        e
+                    )
+                }
+            }
+        }
+    }
+
+    fun update(transform: (IslandGeometry) -> IslandGeometry) {
+
+        if (!_ready.value) return
+
+        val updated = transform(_geometry.value)
+
+        if (updated == _geometry.value) return
+
+        _geometry.value = updated
+
+        pendingWrites.trySend(updated)
+    }
+
+    fun reset() {
+        update {
+            IslandGeometry()
+        }
+    }
+}
