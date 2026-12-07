@@ -5,6 +5,11 @@ import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import ab.systema.offlinedynamicisland.island.IslandEditState
+import ab.systema.offlinedynamicisland.ui.components.IslandPositioningScreen
+import ab.systema.offlinedynamicisland.ui.components.IslandSizeScreen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
@@ -48,11 +53,46 @@ class MainActivity : ComponentActivity() {
             val eventDuration by
                 IslandGeometryState.eventDuration.collectAsState()
 
+            val editing by
+                IslandEditState.editing.collectAsState()
+
+            var sizeScreen by rememberSaveable {
+                mutableStateOf(false)
+            }
+
+            BackHandler(enabled = editing || sizeScreen) {
+                if (editing) {
+                    IslandEditState.setEditing(false)
+                } else {
+                    sizeScreen = false
+                }
+            }
+
             OffLineDynamicIslandTheme {
 
                 Scaffold(
                     modifier = Modifier.fillMaxSize()
                 ) { innerPadding ->
+
+                    if (editing) {
+                        IslandPositioningScreen(
+                            modifier = Modifier.padding(innerPadding),
+                            onDone = {
+                                IslandEditState.setEditing(false)
+                            }
+                        )
+                        return@Scaffold
+                    }
+
+                    if (sizeScreen) {
+                        IslandSizeScreen(
+                            modifier = Modifier.padding(innerPadding),
+                            onDone = {
+                                sizeScreen = false
+                            }
+                        )
+                        return@Scaffold
+                    }
 
                     Column(
                         modifier = Modifier
@@ -290,7 +330,11 @@ class MainActivity : ComponentActivity() {
 
                             Spacer(Modifier.height(16.dp))
 
-                            IslandGeometryControls()
+                            IslandGeometryControls(
+                                onOpenSize = {
+                                    sizeScreen = true
+                                }
+                            )
 
                         } else {
 
@@ -314,6 +358,14 @@ class MainActivity : ComponentActivity() {
 
         hasPermission = PermissionManager
             .hasOverlayPermission(this)
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations) {
+            IslandEditState.setEditing(false)
+        }
+
+        super.onStop()
     }
 
     private fun startIsland() {

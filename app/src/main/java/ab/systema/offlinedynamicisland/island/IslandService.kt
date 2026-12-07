@@ -55,6 +55,12 @@ class IslandService : Service() {
 
     private var wasPlugged: Boolean? = null
 
+    private var batteryDetails =
+        IslandState.BatteryDetails(
+            batteryLevel = null,
+            plugged = null
+        )
+
     private val batteryReceiver = object : BroadcastReceiver() {
 
         override fun onReceive(
@@ -79,28 +85,46 @@ class IslandService : Service() {
 
             wasPlugged = plugged
 
+            val level = intent.getIntExtra(
+                BatteryManager.EXTRA_LEVEL,
+                -1
+            )
+
+            val scale = intent.getIntExtra(
+                BatteryManager.EXTRA_SCALE,
+                -1
+            )
+
+            val percent = if (level >= 0 && scale > 0) {
+
+                (level * 100f / scale)
+                    .roundToInt()
+                    .coerceIn(0, 100)
+
+            } else {
+
+                batteryDetails.batteryLevel
+            }
+
+            batteryDetails = IslandState.BatteryDetails(
+                batteryLevel = percent,
+                plugged = plugged
+            )
+
+            if (islandState is IslandState.BatteryDetails) {
+
+                islandState = batteryDetails
+
+                islandView?.showState(batteryDetails)
+
+                return
+            }
+
             if (previous == null) return
 
-            if (plugged && !previous) {
+            if (plugged && !previous && percent != null) {
 
-                val level = intent.getIntExtra(
-                    BatteryManager.EXTRA_LEVEL,
-                    -1
-                )
-
-                val scale = intent.getIntExtra(
-                    BatteryManager.EXTRA_SCALE,
-                    -1
-                )
-
-                if (level >= 0 && scale > 0) {
-
-                    val percent = (
-                        level * 100f / scale
-                    ).roundToInt().coerceIn(0, 100)
-
-                    showCharging(percent)
-                }
+                showCharging(percent)
 
             } else if (!plugged && previous) {
 
@@ -112,6 +136,8 @@ class IslandService : Service() {
     private val serviceScope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main
     )
+
+    private val snapSession = IslandSnapSession()
 
     private var touchStartX = 0f
     private var touchStartY = 0f
@@ -299,6 +325,35 @@ class IslandService : Service() {
             this.background = background
         }
 
+        view.setOnClickListener {
+
+            if (!IslandEditState.editing.value) {
+
+                if (islandState is IslandState.BatteryDetails) {
+
+                    collapseIsland()
+
+                } else {
+
+                    showBatteryDetails()
+                }
+            }
+        }
+
+        view.setOnLongClickListener {
+
+            if (IslandEditState.editing.value) {
+
+                false
+
+            } else {
+
+                openSettings()
+
+                true
+            }
+        }
+
         setupTouchListener(view)
 
         val windowParams = WindowManager.LayoutParams(
@@ -367,6 +422,8 @@ class IslandService : Service() {
                         resetPresentation(
                             IslandGeometryState.geometry.value
                         )
+
+                        snapSession.reset()
 
                         touchStartX = event.rawX
                         touchStartY = event.rawY
@@ -438,11 +495,19 @@ class IslandService : Service() {
             event.rawY - touchStartY
         )
 
-        val geometry = clampGeometry(
-            start.copy(
-                offsetX = start.offsetX + deltaX,
-                offsetY = start.offsetY + deltaY
-            )
+        val requestedGeometry = start.copy(
+            offsetX = start.offsetX + deltaX,
+            offsetY = start.offsetY + deltaY
+        )
+
+        val bounds = IslandPositioning.getBounds(
+            this,
+            requestedGeometry
+        )
+
+        val geometry = snapSession.snap(
+            geometry = requestedGeometry,
+            bounds = bounds
         )
 
         if (geometry == dragPreview) return
@@ -453,6 +518,8 @@ class IslandService : Service() {
     }
 
     private fun cancelDrag() {
+
+        snapSession.reset()
 
         dragStartGeometry = null
         dragPreview = null
@@ -547,6 +614,80 @@ class IslandService : Service() {
         }
 
         batteryReceiverRegistered = true
+    }
+
+    private fun openSettings() {
+
+        try {
+
+            val intent = Intent(
+                this,
+                MainActivity::class.java
+            ).apply {
+
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            }
+
+            startActivity(intent)
+
+            collapseIsland()
+
+        } catch (e: RuntimeException) {
+
+            Log.e(
+                "IslandService",
+                "Cannot open settings",
+                e
+            )
+        }
+    }
+
+    private fun showBatteryDetails() {
+
+        if (IslandEditState.editing.value) return
+
+        if (!IslandGeometryState.ready.value) return
+
+        val view = ensureIsland() ?: return
+
+        collapseJob?.cancel()
+        collapseJob = null
+
+        val base = IslandGeometryState.geometry.value
+
+        val screen = IslandPositioning.getBounds(
+            this,
+            base.copy(width = 0, height = 0)
+        )
+
+        val expanded = base.copy(
+
+            width = maxOf(base.width, 300)
+                .coerceAtMost(
+                    (screen.maxX * 2).coerceAtLeast(1)
+                ),
+
+            height = maxOf(base.height, 116)
+                .coerceAtMost(
+                    screen.maxY.coerceAtLeast(1)
+                ),
+
+            cornerRadius = 26
+        )
+
+        islandState = batteryDetails
+
+        view.showState(islandState)
+        view.setContentOpacity(0f)
+
+        animateGeometry(
+            target = expanded,
+            duration = 350L,
+            targetOpacity = 1f
+        )
     }
 
     private fun showCharging(level: Int) {

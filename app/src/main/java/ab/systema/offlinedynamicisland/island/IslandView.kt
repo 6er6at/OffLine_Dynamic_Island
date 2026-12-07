@@ -27,6 +27,9 @@ class IslandView(context: Context) : View(context) {
 
             IslandState.Idle -> null
 
+            is IslandState.BatteryDetails ->
+                newState.batteryLevel?.let { "Аккумулятор: $it%" } ?: "Аккумулятор: нет данных"
+
             is IslandState.Charging ->
                 "Зарядка ${newState.batteryLevel}%"
         }
@@ -50,6 +53,10 @@ class IslandView(context: Context) : View(context) {
         when (val current = state) {
 
             IslandState.Idle -> Unit
+
+            is IslandState.BatteryDetails -> {
+                drawBatteryDetails(canvas, current)
+            }
 
             is IslandState.Charging -> {
                 drawCharging(
@@ -113,6 +120,87 @@ class IslandView(context: Context) : View(context) {
             baseline,
             paint
         )
+    }
+
+    private fun drawBatteryDetails(
+        canvas: Canvas,
+        details: IslandState.BatteryDetails
+    ) {
+
+        val density = resources.displayMetrics.density
+
+        if (height < 80f * density ||
+            width < 140f * density
+        ) return
+
+        val padding = 18f * density
+
+        val opacity =
+            (contentOpacity * 255).roundToInt()
+
+        val percent = details.batteryLevel
+            ?.let { "$it%" } ?: "—"
+
+        val status = when (details.plugged) {
+
+            true -> "От сети"
+
+            false -> "От батареи"
+
+            null -> "Нет данных"
+        }
+
+        paint.textAlign = Paint.Align.LEFT
+
+        paint.textSize = 12f * density
+        paint.color = Color.LTGRAY
+        paint.alpha = opacity
+
+        canvas.drawText(
+            "Аккумулятор",
+            padding,
+            height * 0.46f,
+            paint
+        )
+
+        paint.textSize = 32f * density
+        paint.color = Color.WHITE
+        paint.alpha = opacity
+
+        canvas.drawText(
+            percent,
+            padding,
+            height * 0.82f,
+            paint
+        )
+
+        val percentWidth = paint.measureText(percent)
+
+        paint.textSize = 12f * density
+
+        if (
+            percentWidth +
+            paint.measureText(status) +
+            padding * 3 < width
+        ) {
+
+            paint.textAlign = Paint.Align.RIGHT
+
+            paint.color = if (details.plugged == true) {
+                Color.rgb(52, 199, 89)
+            } else {
+                Color.LTGRAY
+            }
+
+            paint.alpha = opacity
+
+            canvas.drawText(
+                status,
+                width - padding,
+                height * 0.82f,
+                paint
+            )
+        }
     }
 
     override fun performClick(): Boolean {
