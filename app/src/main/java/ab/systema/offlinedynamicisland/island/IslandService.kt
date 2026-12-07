@@ -201,6 +201,12 @@ class IslandService : Service() {
             )
 
             startBatteryMonitoring()
+
+            if (overlayStarted) {
+                IslandRuntimeState.setStatus(
+                    IslandRuntimeStatus.RUNNING
+                )
+            }
         } catch (e: RuntimeException) {
             Log.e("IslandService", "Cannot create overlay", e)
             stopSelf()
@@ -585,7 +591,11 @@ class IslandService : Service() {
 
         collapseJob = serviceScope.launch {
 
-            delay(3350L)
+            delay(
+                350L +
+                    IslandGeometryState
+                        .eventDuration.value * 1000L
+            )
 
             collapseJob = null
 
@@ -768,6 +778,10 @@ class IslandService : Service() {
         removeIsland()
 
         stopForeground(STOP_FOREGROUND_REMOVE)
+
+        IslandRuntimeState.setStatus(
+            IslandRuntimeStatus.STOPPED
+        )
 
         super.onDestroy()
     }

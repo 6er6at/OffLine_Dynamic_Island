@@ -4,10 +4,10 @@ import android.content.Context
 import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,33 +42,32 @@ object IslandGeometryState {
         SupervisorJob() + Dispatchers.Main.immediate
     )
 
-    private val _geometry = MutableStateFlow(IslandGeometry())
-
-    val geometry = _geometry.asStateFlow()
-
-    private val _ready = MutableStateFlow(false)
-
-    val ready = _ready.asStateFlow()
-
-    private val pendingWrites =
-        Channel<IslandGeometry>(Channel.CONFLATED)
+    private lateinit var store: DataStore<Preferences>
 
     private var initialized = false
 
-    private lateinit var store: DataStore<Preferences>
+    private val _geometry = MutableStateFlow(IslandGeometry())
+    val geometry = _geometry.asStateFlow()
 
-    private val MODE = stringPreferencesKey("island_mode")
+    private val _ready = MutableStateFlow(false)
+    val ready = _ready.asStateFlow()
 
-    private val _mode =
-        MutableStateFlow(IslandMode.ALWAYS_ON)
-
+    private val _mode = MutableStateFlow(IslandMode.ALWAYS_ON)
     val mode = _mode.asStateFlow()
+
+    private val _eventDuration = MutableStateFlow(3)
+    val eventDuration = _eventDuration.asStateFlow()
+
+    private val pendingWrites =
+        Channel<IslandGeometry>(Channel.CONFLATED)
 
     private val WIDTH = intPreferencesKey("width")
     private val HEIGHT = intPreferencesKey("height")
     private val OFFSET_X = intPreferencesKey("offset_x")
     private val OFFSET_Y = intPreferencesKey("offset_y")
     private val CORNER_RADIUS = intPreferencesKey("corner_radius")
+    private val MODE = stringPreferencesKey("island_mode")
+    private val EVENT_DURATION = intPreferencesKey("event_duration")
 
     fun initialize(context: Context) {
 
@@ -81,9 +80,17 @@ object IslandGeometryState {
         scope.launch {
 
             val preferences = try {
+
                 store.data.first()
+
             } catch (e: IOException) {
-                Log.e("IslandGeometry", "Cannot load settings", e)
+
+                Log.e(
+                    "IslandGeometry",
+                    "Cannot load settings",
+                    e
+                )
+
                 emptyPreferences()
             }
 
@@ -95,16 +102,20 @@ object IslandGeometryState {
                 cornerRadius = preferences[CORNER_RADIUS] ?: 16
             )
 
-            _mode.value = IslandMode.entries
-                .firstOrNull {
-                    it.name == preferences[MODE]
-                } ?: IslandMode.ALWAYS_ON
+            _mode.value = IslandMode.entries.firstOrNull {
+                it.name == preferences[MODE]
+            } ?: IslandMode.ALWAYS_ON
+
+            _eventDuration.value =
+                (preferences[EVENT_DURATION] ?: 3)
+                    .coerceIn(2, 10)
 
             _ready.value = true
 
             for (settings in pendingWrites) {
 
                 try {
+
                     store.edit { preferences ->
 
                         preferences[WIDTH] = settings.width
@@ -118,9 +129,10 @@ object IslandGeometryState {
                     }
 
                 } catch (e: IOException) {
+
                     Log.e(
                         "IslandGeometry",
-                        "Cannot save settings",
+                        "Cannot save geometry",
                         e
                     )
                 }
@@ -128,7 +140,9 @@ object IslandGeometryState {
         }
     }
 
-    fun update(transform: (IslandGeometry) -> IslandGeometry) {
+    fun update(
+        transform: (IslandGeometry) -> IslandGeometry
+    ) {
 
         if (!_ready.value) return
 
@@ -162,6 +176,35 @@ object IslandGeometryState {
                 Log.e(
                     "IslandGeometry",
                     "Cannot save island mode",
+                    e
+                )
+            }
+        }
+    }
+
+    fun setEventDuration(seconds: Int) {
+
+        if (!_ready.value) return
+
+        val duration = seconds.coerceIn(2, 10)
+
+        if (_eventDuration.value == duration) return
+
+        _eventDuration.value = duration
+
+        scope.launch {
+
+            try {
+
+                store.edit { preferences ->
+                    preferences[EVENT_DURATION] = duration
+                }
+
+            } catch (e: IOException) {
+
+                Log.e(
+                    "IslandGeometry",
+                    "Cannot save event duration",
                     e
                 )
             }

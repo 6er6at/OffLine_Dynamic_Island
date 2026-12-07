@@ -2,6 +2,8 @@ package ab.systema.offlinedynamicisland
 
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import ab.systema.offlinedynamicisland.core.PermissionManager
 import ab.systema.offlinedynamicisland.island.IslandMode
+import ab.systema.offlinedynamicisland.island.IslandRuntimeState
+import ab.systema.offlinedynamicisland.island.IslandRuntimeStatus
 import ab.systema.offlinedynamicisland.island.IslandService
 import ab.systema.offlinedynamicisland.island.IslandGeometryState
 import ab.systema.offlinedynamicisland.ui.components.IslandGeometryControls
@@ -37,6 +41,12 @@ class MainActivity : ComponentActivity() {
 
             val settingsReady by
             IslandGeometryState.ready.collectAsState()
+
+            val runtimeStatus by
+                IslandRuntimeState.status.collectAsState()
+
+            val eventDuration by
+                IslandGeometryState.eventDuration.collectAsState()
 
             OffLineDynamicIslandTheme {
 
@@ -86,23 +96,83 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        Button(
-                            onClick = {
-                                startIsland()
-                            },
-                            enabled = hasPermission && settingsReady,
-                            modifier = Modifier.fillMaxWidth()
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(
+                                containerColor =
+                                    MaterialTheme.colorScheme.surface
+                            )
                         ) {
-                            Text("Запустить Dynamic Island")
-                        }
 
-                        OutlinedButton(
-                            onClick = {
-                                stopIsland()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Остановить Dynamic Island")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment =
+                                    Alignment.CenterVertically
+                            ) {
+
+                                Column(
+                                    modifier = Modifier.weight(1f)
+                                ) {
+
+                                    Text(
+                                        text = "Dynamic Island",
+                                        style = MaterialTheme
+                                            .typography.titleMedium
+                                    )
+
+                                    Spacer(
+                                        Modifier.height(4.dp)
+                                    )
+
+                                    Text(
+                                        text = when (runtimeStatus) {
+
+                                            IslandRuntimeStatus.STOPPED ->
+                                                "Сервис выключен"
+
+                                            IslandRuntimeStatus.STARTING ->
+                                                "Запуск..."
+
+                                            IslandRuntimeStatus.RUNNING ->
+                                                "Сервис активен"
+
+                                            IslandRuntimeStatus.STOPPING ->
+                                                "Остановка..."
+                                        },
+                                        style = MaterialTheme
+                                            .typography.bodySmall
+                                    )
+                                }
+
+                                Switch(
+                                    checked =
+                                        runtimeStatus ==
+                                            IslandRuntimeStatus.RUNNING ||
+                                        runtimeStatus ==
+                                            IslandRuntimeStatus.STARTING,
+
+                                    enabled = settingsReady && (
+                                        runtimeStatus ==
+                                            IslandRuntimeStatus.RUNNING ||
+                                        (
+                                            hasPermission &&
+                                            runtimeStatus ==
+                                                IslandRuntimeStatus.STOPPED
+                                        )
+                                    ),
+
+                                    onCheckedChange = { enabled ->
+
+                                        if (enabled) {
+                                            startIsland()
+                                        } else {
+                                            stopIsland()
+                                        }
+                                    }
+                                )
+                            }
                         }
 
                         Spacer(Modifier.height(24.dp))
@@ -178,6 +248,48 @@ class MainActivity : ComponentActivity() {
 
                             Spacer(Modifier.height(16.dp))
 
+                            Text(
+                                text = "Время показа события",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(4.dp)
+                            ) {
+
+                                listOf(2, 3, 5, 8, 10).forEach { seconds ->
+
+                                    FilterChip(
+                                        selected =
+                                            eventDuration == seconds,
+                                        onClick = {
+                                            IslandGeometryState
+                                                .setEventDuration(seconds)
+                                        },
+                                        label = {
+                                            Text("$seconds с")
+                                        }
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Время отображения: $eventDuration сек.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(Modifier.height(24.dp))
+
+                            HorizontalDivider()
+
+                            Spacer(Modifier.height(16.dp))
+
                             IslandGeometryControls()
 
                         } else {
@@ -215,10 +327,35 @@ class MainActivity : ComponentActivity() {
             IslandService::class.java
         )
 
-        ContextCompat.startForegroundService(
-            this,
-            intent
+        IslandRuntimeState.setStatus(
+            IslandRuntimeStatus.STARTING
         )
+
+        try {
+
+            ContextCompat.startForegroundService(
+                this,
+                intent
+            )
+
+        } catch (e: RuntimeException) {
+
+            IslandRuntimeState.setStatus(
+                IslandRuntimeStatus.STOPPED
+            )
+
+            Log.e(
+                "MainActivity",
+                "Cannot start island service",
+                e
+            )
+
+            Toast.makeText(
+                this,
+                "Не удалось запустить Dynamic Island",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun stopIsland() {
@@ -228,6 +365,30 @@ class MainActivity : ComponentActivity() {
             IslandService::class.java
         )
 
-        stopService(intent)
+        IslandRuntimeState.setStatus(
+            IslandRuntimeStatus.STOPPING
+        )
+
+        try {
+
+            if (!stopService(intent)) {
+
+                IslandRuntimeState.setStatus(
+                    IslandRuntimeStatus.STOPPED
+                )
+            }
+
+        } catch (e: RuntimeException) {
+
+            IslandRuntimeState.setStatus(
+                IslandRuntimeStatus.RUNNING
+            )
+
+            Log.e(
+                "MainActivity",
+                "Cannot stop island service",
+                e
+            )
+        }
     }
 }
