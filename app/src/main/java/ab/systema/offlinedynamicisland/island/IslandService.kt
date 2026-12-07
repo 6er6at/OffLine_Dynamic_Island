@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -15,6 +16,7 @@ import android.os.IBinder
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import ab.systema.offlinedynamicisland.MainActivity
@@ -36,6 +38,12 @@ class IslandService : Service() {
         SupervisorJob() + Dispatchers.Main
     )
 
+    private var touchStartX = 0f
+    private var touchStartY = 0f
+
+    private var dragStartGeometry: IslandGeometry? = null
+    private var dragPreview: IslandGeometry? = null
+
     companion object {
         private const val CHANNEL_ID = "dynamic_island"
         private const val NOTIFICATION_ID = 1001
@@ -48,9 +56,19 @@ class IslandService : Service() {
             WINDOW_SERVICE
         ) as WindowManager
 
+        IslandGeometryState.initialize(applicationContext)
+
         serviceScope.launch {
             IslandGeometryState.geometry.collect { geometry ->
                 updateGeometry(geometry)
+            }
+        }
+
+        serviceScope.launch {
+            IslandEditState.editing.collect { editing ->
+                if (!editing && dragStartGeometry != null) {
+                    cancelDrag()
+                }
             }
         }
     }
@@ -63,7 +81,9 @@ class IslandService : Service() {
 
         val notification = createNotification()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        if (Build.VERSION.SDK_INT >=
+            Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        ) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
@@ -95,24 +115,33 @@ class IslandService : Service() {
 
         if (islandView != null) return
 
-        val geometry = IslandGeometryState.geometry.value
+        val geometry = clampGeometry(
+            IslandGeometryState.geometry.value
+        )
 
         val background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(Color.BLACK)
-            cornerRadius = dp(geometry.cornerRadius).toFloat()
+            cornerRadius = dp(
+                geometry.cornerRadius
+            ).toFloat()
         }
 
         val view = View(this).apply {
             this.background = background
         }
 
+        setupTouchListener(view)
+
         val windowParams = WindowManager.LayoutParams(
             dp(geometry.width),
             dp(geometry.height),
+
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+
             PixelFormat.TRANSLUCENT
         ).apply {
 
@@ -142,9 +171,132 @@ class IslandService : Service() {
         islandView = view
     }
 
-    private fun updateGeometry(geometry: IslandGeometry) {
+    private fun clampGeometry(
+        geometry: IslandGeometry
+    ): IslandGeometry {
+
+        return IslandPositioning
+            .getBounds(this, geometry)
+            .clamp(geometry)
+    }
+
+    private fun setupTouchListener(view: View) {
+
+        view.setOnTouchListener { touchedView, event ->
+
+            if (!IslandEditState.editing.value) {
+
+                false
+
+            } else {
+
+                when (event.actionMasked) {
+
+                    MotionEvent.ACTION_DOWN -> {
+
+                        touchStartX = event.rawX
+                        touchStartY = event.rawY
+
+                        val geometry = clampGeometry(
+                            IslandGeometryState.geometry.value
+                        )
+
+                        dragStartGeometry = geometry
+                        dragPreview = geometry
+
+                        true
+                    }
+
+                    MotionEvent.ACTION_MOVE -> {
+
+                        moveIsland(event)
+
+                        true
+                    }
+
+                    MotionEvent.ACTION_UP -> {
+
+                        moveIsland(event)
+
+                        val finalGeometry = dragPreview
+
+                        dragStartGeometry = null
+                        dragPreview = null
+
+                        if (finalGeometry != null) {
+
+                            IslandGeometryState.update {
+                                it.copy(
+                                    offsetX = finalGeometry.offsetX,
+                                    offsetY = finalGeometry.offsetY
+                                )
+                            }
+                        }
+
+                        touchedView.performClick()
+
+                        true
+                    }
+
+                    MotionEvent.ACTION_POINTER_DOWN,
+                    MotionEvent.ACTION_CANCEL -> {
+
+                        cancelDrag()
+
+                        true
+                    }
+
+                    else -> true
+                }
+            }
+        }
+    }
+
+    private fun moveIsland(event: MotionEvent) {
+
+        val start = dragStartGeometry ?: return
+
+        val deltaX = pxToDp(
+            event.rawX - touchStartX
+        )
+
+        val deltaY = pxToDp(
+            event.rawY - touchStartY
+        )
+
+        val geometry = clampGeometry(
+            start.copy(
+                offsetX = start.offsetX + deltaX,
+                offsetY = start.offsetY + deltaY
+            )
+        )
+
+        if (geometry == dragPreview) return
+
+        dragPreview = geometry
+
+        updateGeometry(geometry)
+    }
+
+    private fun cancelDrag() {
+
+        dragStartGeometry = null
+        dragPreview = null
+
+        updateGeometry(
+            IslandGeometryState.geometry.value
+        )
+    }
+
+    private fun updateGeometry(
+        requestedGeometry: IslandGeometry
+    ) {
 
         val view = islandView ?: return
+
+        val geometry = clampGeometry(
+            requestedGeometry
+        )
 
         val windowParams = view.layoutParams
                 as? WindowManager.LayoutParams ?: return
@@ -156,18 +308,37 @@ class IslandService : Service() {
         windowParams.y = dp(geometry.offsetY)
 
         (view.background as? GradientDrawable)?.apply {
-            cornerRadius = dp(geometry.cornerRadius).toFloat()
+
+            cornerRadius = dp(
+                geometry.cornerRadius
+            ).toFloat()
         }
 
         try {
+
             windowManager.updateViewLayout(
                 view,
                 windowParams
             )
+
         } catch (e: RuntimeException) {
-            Log.e("IslandService", "Cannot update geometry", e)
+
+            Log.e(
+                "IslandService",
+                "Cannot update geometry",
+                e
+            )
+
             stopSelf()
         }
+    }
+
+    override fun onConfigurationChanged(
+        newConfig: Configuration
+    ) {
+        super.onConfigurationChanged(newConfig)
+
+        cancelDrag()
     }
 
     private fun createNotification(): Notification {
@@ -205,13 +376,25 @@ class IslandService : Service() {
     }
 
     private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density)
-            .roundToInt()
+        return (
+                value * resources.displayMetrics.density
+                ).roundToInt()
+    }
+
+    private fun pxToDp(value: Float): Int {
+        return (
+                value / resources.displayMetrics.density
+                ).roundToInt()
     }
 
     override fun onDestroy() {
 
         serviceScope.cancel()
+
+        IslandEditState.setEditing(false)
+
+        dragStartGeometry = null
+        dragPreview = null
 
         islandView?.let { view ->
             if (view.isAttachedToWindow) {
