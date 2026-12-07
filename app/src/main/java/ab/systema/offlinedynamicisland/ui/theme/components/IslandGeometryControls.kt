@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import ab.systema.offlinedynamicisland.island.IslandEditState
+import ab.systema.offlinedynamicisland.island.IslandPetKind
 import ab.systema.offlinedynamicisland.island.IslandGeometryState
 import ab.systema.offlinedynamicisland.island.IslandPositioning
 import ab.systema.offlinedynamicisland.island.IslandRuntimeState
@@ -34,6 +35,13 @@ fun IslandGeometryControls(
 
     val running =
         status == IslandRuntimeStatus.RUNNING
+
+    val pet by
+        IslandGeometryState.petSettings.collectAsState()
+
+    var petDialog by remember {
+        mutableStateOf(false)
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -62,6 +70,122 @@ fun IslandGeometryControls(
             title = "Размер и форма",
             description = "Ширина, высота и скругление",
             onClick = onOpenSize
+        )
+
+        GeometryMenuItem(
+            title = "Питомец",
+            description = if (!pet.enabled) {
+                "Выключен"
+            } else {
+                when (pet.kind) {
+                    IslandPetKind.CAT -> "Котик"
+                    IslandPetKind.DOG -> "Собачка"
+                }
+            },
+            onClick = {
+                petDialog = true
+            }
+        )
+    }
+
+    if (petDialog) {
+
+        AlertDialog(
+            onDismissRequest = {
+                petDialog = false
+            },
+
+            title = {
+                Text("Dynamic Pet")
+            },
+
+            text = {
+
+                Column(
+                    verticalArrangement =
+                        Arrangement.spacedBy(12.dp)
+                ) {
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment =
+                            Alignment.CenterVertically
+                    ) {
+
+                        Text(
+                            text = "Показывать питомца",
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        Switch(
+                            checked = pet.enabled,
+                            onCheckedChange = { enabled ->
+
+                                IslandGeometryState.updatePet {
+                                    it.copy(enabled = enabled)
+                                }
+                            }
+                        )
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = "Выберите питомца",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement =
+                            Arrangement.spacedBy(8.dp)
+                    ) {
+
+                        IslandPetKind.entries.forEach { kind ->
+
+                            FilterChip(
+                                selected = pet.kind == kind,
+                                enabled = pet.enabled,
+
+                                onClick = {
+
+                                    IslandGeometryState.updatePet {
+                                        it.copy(kind = kind)
+                                    }
+                                },
+
+                                label = {
+
+                                    Text(
+                                        when (kind) {
+                                            IslandPetKind.CAT -> "Котик"
+                                            IslandPetKind.DOG -> "Собачка"
+                                        }
+                                    )
+                                },
+
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Изменения применяются сразу",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+
+            confirmButton = {
+
+                TextButton(
+                    onClick = {
+                        petDialog = false
+                    }
+                ) {
+                    Text("Готово")
+                }
+            }
         )
     }
 }

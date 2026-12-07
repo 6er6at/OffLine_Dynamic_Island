@@ -13,6 +13,8 @@ class IslandView(context: Context) : View(context) {
 
     private var state: IslandState = IslandState.Idle
 
+    private val pet = IslandPet(this)
+
     private var displayRotation = Surface.ROTATION_0
 
     private val drawingWidth: Int
@@ -45,9 +47,12 @@ class IslandView(context: Context) : View(context) {
 
         state = newState
 
+        pet.setIdle(newState == IslandState.Idle)
+
         contentDescription = when (newState) {
 
-            IslandState.Idle -> null
+            IslandState.Idle ->
+                "Dynamic Island. Открыть панель устройств"
 
             is IslandState.BatteryDetails ->
                 newState.batteryLevel?.let { "Аккумулятор: $it%" } ?: "Аккумулятор: нет данных"
@@ -70,7 +75,10 @@ class IslandView(context: Context) : View(context) {
 
         super.onDraw(canvas)
 
-        if (contentOpacity <= 0f) return
+        if (
+            contentOpacity <= 0f &&
+            state != IslandState.Idle
+        ) return
 
         val checkpoint = canvas.save()
 
@@ -101,7 +109,14 @@ class IslandView(context: Context) : View(context) {
 
         when (val current = state) {
 
-            IslandState.Idle -> Unit
+            IslandState.Idle -> {
+
+                pet.draw(
+                    canvas,
+                    drawingWidth,
+                    drawingHeight
+                )
+            }
 
             is IslandState.BatteryDetails -> {
                 drawBatteryDetails(canvas, current)
@@ -252,6 +267,20 @@ class IslandView(context: Context) : View(context) {
                 paint
             )
         }
+    }
+
+    override fun onAttachedToWindow() {
+
+        super.onAttachedToWindow()
+
+        pet.attach()
+    }
+
+    override fun onDetachedFromWindow() {
+
+        pet.detach()
+
+        super.onDetachedFromWindow()
     }
 
     override fun performClick(): Boolean {

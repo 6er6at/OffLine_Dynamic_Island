@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -36,7 +37,28 @@ data class IslandGeometry(
     val cornerRadius: Int = 16
 )
 
+enum class IslandPetKind {
+    CAT,
+    DOG
+}
+
+data class IslandPetSettings(
+    val enabled: Boolean = true,
+    val kind: IslandPetKind = IslandPetKind.CAT
+)
+
 object IslandGeometryState {
+
+    private val PET_ENABLED =
+        booleanPreferencesKey("pet_enabled")
+
+    private val PET_KIND =
+        stringPreferencesKey("pet_kind")
+
+    private val _petSettings =
+        MutableStateFlow(IslandPetSettings())
+
+    val petSettings = _petSettings.asStateFlow()
 
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate
@@ -109,6 +131,14 @@ object IslandGeometryState {
             _eventDuration.value =
                 (preferences[EVENT_DURATION] ?: 3)
                     .coerceIn(2, 10)
+
+            _petSettings.value = IslandPetSettings(
+                enabled = preferences[PET_ENABLED] ?: true,
+
+                kind = IslandPetKind.entries.firstOrNull {
+                    it.name == preferences[PET_KIND]
+                } ?: IslandPetKind.CAT
+            )
 
             _ready.value = true
 
@@ -205,6 +235,42 @@ object IslandGeometryState {
                 Log.e(
                     "IslandGeometry",
                     "Cannot save event duration",
+                    e
+                )
+            }
+        }
+    }
+
+    fun updatePet(
+        transform: (IslandPetSettings) -> IslandPetSettings
+    ) {
+
+        if (!_ready.value) return
+
+        val updated = transform(_petSettings.value)
+
+        if (updated == _petSettings.value) return
+
+        _petSettings.value = updated
+
+        scope.launch {
+
+            try {
+
+                store.edit { preferences ->
+
+                    preferences[PET_ENABLED] =
+                        updated.enabled
+
+                    preferences[PET_KIND] =
+                        updated.kind.name
+                }
+
+            } catch (e: IOException) {
+
+                Log.e(
+                    "IslandGeometry",
+                    "Cannot save pet settings",
                     e
                 )
             }
