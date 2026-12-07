@@ -40,6 +40,8 @@ class IslandService : Service() {
 
     private var islandView: IslandView? = null
 
+    private var overlayStarted = false
+
     private val animator = IslandAnimator()
 
     private var islandState: IslandState =
@@ -138,17 +140,27 @@ class IslandService : Service() {
         }
 
         serviceScope.launch {
-            IslandEditState.editing.collect { editing ->
-                if (editing) {
+            IslandEditState.editing.collect {
 
-                    resetPresentation(
-                        IslandGeometryState.geometry.value
-                    )
+                dragStartGeometry = null
+                dragPreview = null
 
-                } else if (dragStartGeometry != null) {
+                resetPresentation(
+                    IslandGeometryState.geometry.value
+                )
+            }
+        }
 
-                    cancelDrag()
-                }
+        serviceScope.launch {
+
+            IslandGeometryState.mode.collect {
+
+                dragStartGeometry = null
+                dragPreview = null
+
+                resetPresentation(
+                    IslandGeometryState.geometry.value
+                )
             }
         }
     }
@@ -182,7 +194,12 @@ class IslandService : Service() {
         }
 
         try {
-            showIsland()
+            overlayStarted = true
+
+            resetPresentation(
+                IslandGeometryState.geometry.value
+            )
+
             startBatteryMonitoring()
         } catch (e: RuntimeException) {
             Log.e("IslandService", "Cannot create overlay", e)
@@ -190,6 +207,70 @@ class IslandService : Service() {
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun ensureIsland(): IslandView? {
+
+        if (!overlayStarted) return null
+
+        try {
+
+            showIsland()
+
+        } catch (e: RuntimeException) {
+
+            Log.e(
+                "IslandService",
+                "Cannot show overlay",
+                e
+            )
+
+            overlayStarted = false
+
+            stopSelf()
+        }
+
+        return islandView
+    }
+
+    private fun removeIsland() {
+
+        val view = islandView ?: return
+
+        islandView = null
+        renderedGeometry = null
+
+        try {
+
+            windowManager.removeView(view)
+
+        } catch (e: IllegalArgumentException) {
+
+            Log.w(
+                "IslandService",
+                "Overlay already removed",
+                e
+            )
+        }
+    }
+
+    private fun syncIdleOverlay() {
+
+        if (!overlayStarted) return
+
+        val shouldShow =
+            IslandEditState.editing.value ||
+            IslandGeometryState.mode.value ==
+                IslandMode.ALWAYS_ON
+
+        if (shouldShow) {
+
+            ensureIsland()
+
+        } else {
+
+            removeIsland()
+        }
     }
 
     private fun showIsland() {
@@ -468,7 +549,7 @@ class IslandService : Service() {
 
         if (!IslandGeometryState.ready.value) return
 
-        val view = islandView ?: return
+        val view = ensureIsland() ?: return
 
         collapseJob?.cancel()
 
@@ -591,6 +672,8 @@ class IslandService : Service() {
             ) {
 
                 view.showState(IslandState.Idle)
+
+                syncIdleOverlay()
             }
         }
     }
@@ -608,6 +691,8 @@ class IslandService : Service() {
 
         islandView?.showState(IslandState.Idle)
         islandView?.setContentOpacity(0f)
+
+        syncIdleOverlay()
 
         updateGeometry(geometry)
     }
@@ -660,6 +745,8 @@ class IslandService : Service() {
 
     override fun onDestroy() {
 
+        overlayStarted = false
+
         animator.cancel()
 
         collapseJob?.cancel()
@@ -678,13 +765,7 @@ class IslandService : Service() {
         dragStartGeometry = null
         dragPreview = null
 
-        islandView?.let { view ->
-            if (view.isAttachedToWindow) {
-                windowManager.removeView(view)
-            }
-        }
-
-        islandView = null
+        removeIsland()
 
         stopForeground(STOP_FOREGROUND_REMOVE)
 

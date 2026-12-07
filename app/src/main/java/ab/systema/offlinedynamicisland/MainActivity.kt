@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import ab.systema.offlinedynamicisland.core.PermissionManager
+import ab.systema.offlinedynamicisland.island.IslandMode
 import ab.systema.offlinedynamicisland.island.IslandService
 import ab.systema.offlinedynamicisland.island.IslandGeometryState
 import ab.systema.offlinedynamicisland.ui.components.IslandGeometryControls
@@ -111,6 +112,71 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(16.dp))
 
                         if (settingsReady) {
+
+                            val mode by
+                                IslandGeometryState.mode.collectAsState()
+
+                            Text(
+                                text = "Режим работы",
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(Modifier.height(8.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp)
+                            ) {
+
+                                FilterChip(
+                                    selected =
+                                        mode == IslandMode.ALWAYS_ON,
+                                    onClick = {
+                                        IslandGeometryState.setMode(
+                                            IslandMode.ALWAYS_ON
+                                        )
+                                    },
+                                    label = {
+                                        Text("Always On")
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                FilterChip(
+                                    selected =
+                                        mode == IslandMode.SMART,
+                                    onClick = {
+                                        IslandGeometryState.setMode(
+                                            IslandMode.SMART
+                                        )
+                                    },
+                                    label = {
+                                        Text("Smart Island")
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Text(
+                                text = when (mode) {
+
+                                    IslandMode.ALWAYS_ON ->
+                                        "Островок отображается постоянно"
+
+                                    IslandMode.SMART ->
+                                        "Островок появляется при событиях"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(Modifier.height(24.dp))
+
+                            HorizontalDivider()
+
+                            Spacer(Modifier.height(16.dp))
 
                             IslandGeometryControls()
 

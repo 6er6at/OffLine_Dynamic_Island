@@ -2,6 +2,9 @@ package ab.systema.offlinedynamicisland.island
 
 import android.content.Context
 import android.util.Log
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -19,6 +22,11 @@ import java.io.IOException
 private val Context.islandDataStore by preferencesDataStore(
     name = "island_settings"
 )
+
+enum class IslandMode {
+    ALWAYS_ON,
+    SMART
+}
 
 data class IslandGeometry(
     val width: Int = 120,
@@ -47,6 +55,15 @@ object IslandGeometryState {
 
     private var initialized = false
 
+    private lateinit var store: DataStore<Preferences>
+
+    private val MODE = stringPreferencesKey("island_mode")
+
+    private val _mode =
+        MutableStateFlow(IslandMode.ALWAYS_ON)
+
+    val mode = _mode.asStateFlow()
+
     private val WIDTH = intPreferencesKey("width")
     private val HEIGHT = intPreferencesKey("height")
     private val OFFSET_X = intPreferencesKey("offset_x")
@@ -59,7 +76,7 @@ object IslandGeometryState {
 
         initialized = true
 
-        val store = context.applicationContext.islandDataStore
+        store = context.applicationContext.islandDataStore
 
         scope.launch {
 
@@ -77,6 +94,11 @@ object IslandGeometryState {
                 offsetY = preferences[OFFSET_Y] ?: 4,
                 cornerRadius = preferences[CORNER_RADIUS] ?: 16
             )
+
+            _mode.value = IslandMode.entries
+                .firstOrNull {
+                    it.name == preferences[MODE]
+                } ?: IslandMode.ALWAYS_ON
 
             _ready.value = true
 
@@ -117,6 +139,33 @@ object IslandGeometryState {
         _geometry.value = updated
 
         pendingWrites.trySend(updated)
+    }
+
+    fun setMode(mode: IslandMode) {
+
+        if (!_ready.value) return
+
+        if (_mode.value == mode) return
+
+        _mode.value = mode
+
+        scope.launch {
+
+            try {
+
+                store.edit { preferences ->
+                    preferences[MODE] = mode.name
+                }
+
+            } catch (e: IOException) {
+
+                Log.e(
+                    "IslandGeometry",
+                    "Cannot save island mode",
+                    e
+                )
+            }
+        }
     }
 
     fun reset() {
