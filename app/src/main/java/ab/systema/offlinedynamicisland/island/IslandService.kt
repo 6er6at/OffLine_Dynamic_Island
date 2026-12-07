@@ -6,6 +6,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Color
@@ -24,6 +28,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import kotlin.math.roundToInt
@@ -32,7 +38,74 @@ class IslandService : Service() {
 
     private lateinit var windowManager: WindowManager
 
-    private var islandView: View? = null
+    private var islandView: IslandView? = null
+
+    private val animator = IslandAnimator()
+
+    private var islandState: IslandState =
+        IslandState.Idle
+
+    private var renderedGeometry: IslandGeometry? = null
+
+    private var collapseJob: Job? = null
+
+    private var batteryReceiverRegistered = false
+
+    private var wasPlugged: Boolean? = null
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+
+        override fun onReceive(
+            context: Context?,
+            intent: Intent?
+        ) {
+
+            if (intent?.action !=
+                Intent.ACTION_BATTERY_CHANGED
+            ) return
+
+            val pluggedValue = intent.getIntExtra(
+                BatteryManager.EXTRA_PLUGGED,
+                -1
+            )
+
+            if (pluggedValue < 0) return
+
+            val plugged = pluggedValue != 0
+
+            val previous = wasPlugged
+
+            wasPlugged = plugged
+
+            if (previous == null) return
+
+            if (plugged && !previous) {
+
+                val level = intent.getIntExtra(
+                    BatteryManager.EXTRA_LEVEL,
+                    -1
+                )
+
+                val scale = intent.getIntExtra(
+                    BatteryManager.EXTRA_SCALE,
+                    -1
+                )
+
+                if (level >= 0 && scale > 0) {
+
+                    val percent = (
+                        level * 100f / scale
+                    ).roundToInt().coerceIn(0, 100)
+
+                    showCharging(percent)
+                }
+
+            } else if (!plugged && previous) {
+
+                collapseIsland()
+            }
+        }
+    }
 
     private val serviceScope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main
@@ -60,13 +133,20 @@ class IslandService : Service() {
 
         serviceScope.launch {
             IslandGeometryState.geometry.collect { geometry ->
-                updateGeometry(geometry)
+                resetPresentation(geometry)
             }
         }
 
         serviceScope.launch {
             IslandEditState.editing.collect { editing ->
-                if (!editing && dragStartGeometry != null) {
+                if (editing) {
+
+                    resetPresentation(
+                        IslandGeometryState.geometry.value
+                    )
+
+                } else if (dragStartGeometry != null) {
+
                     cancelDrag()
                 }
             }
@@ -103,6 +183,7 @@ class IslandService : Service() {
 
         try {
             showIsland()
+            startBatteryMonitoring()
         } catch (e: RuntimeException) {
             Log.e("IslandService", "Cannot create overlay", e)
             stopSelf()
@@ -127,7 +208,7 @@ class IslandService : Service() {
             ).toFloat()
         }
 
-        val view = View(this).apply {
+        val view = IslandView(this).apply {
             this.background = background
         }
 
@@ -169,6 +250,8 @@ class IslandService : Service() {
         windowManager.addView(view, windowParams)
 
         islandView = view
+
+        renderedGeometry = geometry
     }
 
     private fun clampGeometry(
@@ -193,6 +276,10 @@ class IslandService : Service() {
                 when (event.actionMasked) {
 
                     MotionEvent.ACTION_DOWN -> {
+
+                        resetPresentation(
+                            IslandGeometryState.geometry.value
+                        )
 
                         touchStartX = event.rawX
                         touchStartY = event.rawY
@@ -321,6 +408,8 @@ class IslandService : Service() {
                 windowParams
             )
 
+            renderedGeometry = geometry
+
         } catch (e: RuntimeException) {
 
             Log.e(
@@ -338,7 +427,189 @@ class IslandService : Service() {
     ) {
         super.onConfigurationChanged(newConfig)
 
-        cancelDrag()
+        dragStartGeometry = null
+        dragPreview = null
+
+        resetPresentation(
+            IslandGeometryState.geometry.value
+        )
+    }
+
+    private fun startBatteryMonitoring() {
+
+        if (batteryReceiverRegistered) return
+
+        val filter = IntentFilter(
+            Intent.ACTION_BATTERY_CHANGED
+        )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+
+            registerReceiver(
+                batteryReceiver,
+                filter,
+                Context.RECEIVER_EXPORTED
+            )
+
+        } else {
+
+            registerReceiver(
+                batteryReceiver,
+                filter
+            )
+        }
+
+        batteryReceiverRegistered = true
+    }
+
+    private fun showCharging(level: Int) {
+
+        if (IslandEditState.editing.value) return
+
+        if (!IslandGeometryState.ready.value) return
+
+        val view = islandView ?: return
+
+        collapseJob?.cancel()
+
+        val base = IslandGeometryState.geometry.value
+
+        val availableWidth =
+            IslandPositioning.getBounds(
+                this,
+                base.copy(width = 0)
+            ).maxX * 2
+
+        val expanded = base.copy(
+            width = maxOf(base.width, 244)
+                .coerceAtMost(
+                    availableWidth.coerceAtLeast(1)
+                ),
+            height = maxOf(base.height, 44),
+            cornerRadius = maxOf(
+                base.cornerRadius,
+                22
+            )
+        )
+
+        islandState = IslandState.Charging(level)
+
+        view.showState(islandState)
+
+        animateGeometry(
+            target = expanded,
+            duration = 350L,
+            targetOpacity = 1f
+        )
+
+        collapseJob = serviceScope.launch {
+
+            delay(3350L)
+
+            collapseJob = null
+
+            collapseIsland()
+        }
+    }
+
+    private fun collapseIsland() {
+
+        if (islandState == IslandState.Idle) return
+
+        collapseJob?.cancel()
+        collapseJob = null
+
+        islandState = IslandState.Idle
+
+        animateGeometry(
+            target = IslandGeometryState.geometry.value,
+            duration = 300L,
+            targetOpacity = 0f
+        )
+    }
+
+    private fun animateGeometry(
+        target: IslandGeometry,
+        duration: Long,
+        targetOpacity: Float
+    ) {
+
+        val view = islandView ?: return
+
+        val start = renderedGeometry
+            ?: IslandGeometryState.geometry.value
+
+        val end = clampGeometry(target)
+
+        val startOpacity = view.contentOpacity
+
+        animator.animate(duration) { progress ->
+
+            val frame = start.copy(
+
+                width = animator.interpolate(
+                    start.width,
+                    end.width,
+                    progress
+                ),
+
+                height = animator.interpolate(
+                    start.height,
+                    end.height,
+                    progress
+                ),
+
+                cornerRadius = animator.interpolate(
+                    start.cornerRadius,
+                    end.cornerRadius,
+                    progress
+                ),
+
+                offsetX = animator.interpolate(
+                    start.offsetX,
+                    end.offsetX,
+                    progress
+                ),
+
+                offsetY = animator.interpolate(
+                    start.offsetY,
+                    end.offsetY,
+                    progress
+                )
+            )
+
+            updateGeometry(frame)
+
+            val opacity = startOpacity +
+                (targetOpacity - startOpacity) *
+                progress
+
+            view.setContentOpacity(opacity)
+
+            if (progress >= 1f &&
+                targetOpacity == 0f
+            ) {
+
+                view.showState(IslandState.Idle)
+            }
+        }
+    }
+
+    private fun resetPresentation(
+        geometry: IslandGeometry
+    ) {
+
+        collapseJob?.cancel()
+        collapseJob = null
+
+        animator.cancel()
+
+        islandState = IslandState.Idle
+
+        islandView?.showState(IslandState.Idle)
+        islandView?.setContentOpacity(0f)
+
+        updateGeometry(geometry)
     }
 
     private fun createNotification(): Notification {
@@ -388,6 +659,17 @@ class IslandService : Service() {
     }
 
     override fun onDestroy() {
+
+        animator.cancel()
+
+        collapseJob?.cancel()
+
+        if (batteryReceiverRegistered) {
+
+            unregisterReceiver(batteryReceiver)
+
+            batteryReceiverRegistered = false
+        }
 
         serviceScope.cancel()
 
