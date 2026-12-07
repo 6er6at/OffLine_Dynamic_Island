@@ -17,6 +17,11 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
+import android.hardware.display.DisplayManager
+import android.view.Display
+import android.view.Surface
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -37,6 +42,40 @@ import kotlin.math.roundToInt
 class IslandService : Service() {
 
     private lateinit var windowManager: WindowManager
+
+    private lateinit var displayManager: DisplayManager
+
+    private var screenRotation = Surface.ROTATION_0
+
+    private val displayListener =
+        object : DisplayManager.DisplayListener {
+
+            override fun onDisplayAdded(displayId: Int) = Unit
+
+            override fun onDisplayRemoved(displayId: Int) = Unit
+
+            override fun onDisplayChanged(displayId: Int) {
+
+                if (displayId != Display.DEFAULT_DISPLAY) return
+
+                val rotation = IslandRotation.current(
+                    this@IslandService
+                )
+
+                if (rotation == screenRotation) return
+
+                screenRotation = rotation
+
+                snapSession.reset()
+
+                dragStartGeometry = null
+                dragPreview = null
+
+                resetPresentation(
+                    IslandGeometryState.geometry.value
+                )
+            }
+        }
 
     private var islandView: IslandView? = null
 
@@ -156,6 +195,17 @@ class IslandService : Service() {
         windowManager = getSystemService(
             WINDOW_SERVICE
         ) as WindowManager
+
+        screenRotation = IslandRotation.current(this)
+
+        displayManager = getSystemService(
+            DISPLAY_SERVICE
+        ) as DisplayManager
+
+        displayManager.registerDisplayListener(
+            displayListener,
+            Handler(Looper.getMainLooper())
+        )
 
         IslandGeometryState.initialize(applicationContext)
 
@@ -368,10 +418,14 @@ class IslandService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
 
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-
-            x = dp(geometry.offsetX)
-            y = dp(geometry.offsetY)
+            IslandRotation.applyLayout(
+                params = this,
+                rotation = screenRotation,
+                width = dp(geometry.width),
+                height = dp(geometry.height),
+                offsetX = dp(geometry.offsetX),
+                offsetY = dp(geometry.offsetY)
+            )
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
 
@@ -388,6 +442,8 @@ class IslandService : Service() {
                         .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+
+        view.setPhysicalRotation(screenRotation)
 
         windowManager.addView(view, windowParams)
 
@@ -487,13 +543,15 @@ class IslandService : Service() {
 
         val start = dragStartGeometry ?: return
 
-        val deltaX = pxToDp(
-            event.rawX - touchStartX
-        )
+        val (physicalX, physicalY) =
+            IslandRotation.physicalDelta(
+                dx = event.rawX - touchStartX,
+                dy = event.rawY - touchStartY,
+                rotation = screenRotation
+            )
 
-        val deltaY = pxToDp(
-            event.rawY - touchStartY
-        )
+        val deltaX = pxToDp(physicalX)
+        val deltaY = pxToDp(physicalY)
 
         val requestedGeometry = start.copy(
             offsetX = start.offsetX + deltaX,
@@ -542,11 +600,16 @@ class IslandService : Service() {
         val windowParams = view.layoutParams
                 as? WindowManager.LayoutParams ?: return
 
-        windowParams.width = dp(geometry.width)
-        windowParams.height = dp(geometry.height)
+        IslandRotation.applyLayout(
+            params = windowParams,
+            rotation = screenRotation,
+            width = dp(geometry.width),
+            height = dp(geometry.height),
+            offsetX = dp(geometry.offsetX),
+            offsetY = dp(geometry.offsetY)
+        )
 
-        windowParams.x = dp(geometry.offsetX)
-        windowParams.y = dp(geometry.offsetY)
+        view.setPhysicalRotation(screenRotation)
 
         (view.background as? GradientDrawable)?.apply {
 
@@ -580,6 +643,10 @@ class IslandService : Service() {
         newConfig: Configuration
     ) {
         super.onConfigurationChanged(newConfig)
+
+        screenRotation = IslandRotation.current(this)
+
+        snapSession.reset()
 
         dragStartGeometry = null
         dragPreview = null
@@ -895,6 +962,13 @@ class IslandService : Service() {
     }
 
     override fun onDestroy() {
+
+        if (::displayManager.isInitialized) {
+
+            displayManager.unregisterDisplayListener(
+                displayListener
+            )
+        }
 
         overlayStarted = false
 

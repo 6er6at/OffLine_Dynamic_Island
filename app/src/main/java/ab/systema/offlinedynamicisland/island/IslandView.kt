@@ -6,11 +6,33 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.util.TypedValue
 import android.view.View
+import android.view.Surface
 import kotlin.math.roundToInt
 
 class IslandView(context: Context) : View(context) {
 
     private var state: IslandState = IslandState.Idle
+
+    private var displayRotation = Surface.ROTATION_0
+
+    private val drawingWidth: Int
+        get() = if (
+            IslandRotation.swapsAxes(displayRotation)
+        ) height else width
+
+    private val drawingHeight: Int
+        get() = if (
+            IslandRotation.swapsAxes(displayRotation)
+        ) width else height
+
+    fun setPhysicalRotation(rotation: Int) {
+
+        if (displayRotation == rotation) return
+
+        displayRotation = rotation
+
+        invalidate()
+    }
 
     var contentOpacity = 0f
         private set
@@ -50,6 +72,33 @@ class IslandView(context: Context) : View(context) {
 
         if (contentOpacity <= 0f) return
 
+        val checkpoint = canvas.save()
+
+        when (displayRotation) {
+
+            Surface.ROTATION_90 -> {
+
+                canvas.translate(0f, height.toFloat())
+                canvas.rotate(-90f)
+            }
+
+            Surface.ROTATION_180 -> {
+
+                canvas.translate(
+                    width.toFloat(),
+                    height.toFloat()
+                )
+
+                canvas.rotate(180f)
+            }
+
+            Surface.ROTATION_270 -> {
+
+                canvas.translate(width.toFloat(), 0f)
+                canvas.rotate(90f)
+            }
+        }
+
         when (val current = state) {
 
             IslandState.Idle -> Unit
@@ -65,6 +114,8 @@ class IslandView(context: Context) : View(context) {
                 )
             }
         }
+
+        canvas.restoreToCount(checkpoint)
     }
 
     private fun drawCharging(
@@ -92,9 +143,9 @@ class IslandView(context: Context) : View(context) {
             padding * 2 +
             centerGap
 
-        if (width < requiredWidth) return
+        if (drawingWidth < requiredWidth) return
 
-        val baseline = height / 2f -
+        val baseline = drawingHeight / 2f -
             (paint.ascent() + paint.descent()) / 2f
 
         paint.color = Color.WHITE
@@ -116,7 +167,7 @@ class IslandView(context: Context) : View(context) {
 
         canvas.drawText(
             rightText,
-            width - padding,
+            drawingWidth - padding,
             baseline,
             paint
         )
@@ -129,8 +180,8 @@ class IslandView(context: Context) : View(context) {
 
         val density = resources.displayMetrics.density
 
-        if (height < 80f * density ||
-            width < 140f * density
+        if (drawingHeight < 80f * density ||
+            drawingWidth < 140f * density
         ) return
 
         val padding = 18f * density
@@ -159,7 +210,7 @@ class IslandView(context: Context) : View(context) {
         canvas.drawText(
             "Аккумулятор",
             padding,
-            height * 0.46f,
+            drawingHeight * 0.46f,
             paint
         )
 
@@ -170,7 +221,7 @@ class IslandView(context: Context) : View(context) {
         canvas.drawText(
             percent,
             padding,
-            height * 0.82f,
+            drawingHeight * 0.82f,
             paint
         )
 
@@ -181,7 +232,7 @@ class IslandView(context: Context) : View(context) {
         if (
             percentWidth +
             paint.measureText(status) +
-            padding * 3 < width
+            padding * 3 < drawingWidth
         ) {
 
             paint.textAlign = Paint.Align.RIGHT
@@ -196,8 +247,8 @@ class IslandView(context: Context) : View(context) {
 
             canvas.drawText(
                 status,
-                width - padding,
-                height * 0.82f,
+                drawingWidth - padding,
+                drawingHeight * 0.82f,
                 paint
             )
         }

@@ -39,7 +39,7 @@ object IslandPositioning {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
 
-            val bounds = manager.currentWindowMetrics.bounds
+            val bounds = manager.maximumWindowMetrics.bounds
 
             width = bounds.width()
             height = bounds.height()
@@ -54,8 +54,17 @@ object IslandPositioning {
             height = metrics.heightPixels
         }
 
-        val screenWidth = width / density
-        val screenHeight = height / density
+        val rotated = IslandRotation.swapsAxes(
+            IslandRotation.current(context)
+        )
+
+        val screenWidth = (
+            if (rotated) height else width
+        ) / density
+
+        val screenHeight = (
+            if (rotated) width else height
+        ) / density
 
         val maxX = floor(
             (screenWidth - geometry.width) / 2f
